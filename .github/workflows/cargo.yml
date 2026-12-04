@@ -31,7 +31,7 @@ jobs:
 
       # The version is rust-toolchain.toml. @stable would move and a new lint
       # would fail this job with no code change. Keep the ref in step with the file.
-      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: dtolnay/rust-toolchain@1.120.0
         with:
           components: rustfmt, clippy
 
