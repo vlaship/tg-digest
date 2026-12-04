@@ -31,7 +31,7 @@ RUN touch src/main.rs && cargo build --release --locked
 
 # Node 22 LTS for agent CLIs installed into the volume (not into this image).
 # Bookworm apt still has Node 18 (EOL); CLIs need 20+.
-FROM node:22-bookworm-slim@sha256:e9f565d32859f0cbfb52125eafe8be39390f24dac302dc3cdf566e8ba3ab21ee AS node
+FROM node:26-bookworm-slim@sha256:c54438ba7af5c051f986abcbd084d07111a0c442343f3c27941806a4dddcb57c AS node
 
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc
 RUN apt-get update \
