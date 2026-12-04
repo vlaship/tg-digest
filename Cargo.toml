@@ -33,7 +33,7 @@ toml       = "0.8"
 clap = { version = "4", features = ["derive"] }
 
 # Schedule
-croner    = "4"
+croner    = "5"
 chrono    = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 
