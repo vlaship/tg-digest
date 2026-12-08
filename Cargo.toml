@@ -22,7 +22,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 # Database: channels, cursors, journal of runs and delivery. The same version that
 # grammers-session pulls in, so we do not add a second SQLite to the binary.
-libsql = { version = "0.9", default-features = false, features = ["core"] }
+libsql = { version = "0.10", default-features = false, features = ["core"] }
 
 # Config and serialization
 serde      = { version = "1", features = ["derive"] }
