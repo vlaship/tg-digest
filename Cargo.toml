@@ -27,13 +27,13 @@ libsql = { version = "0.9", default-features = false, features = ["core"] }
 # Config and serialization
 serde      = { version = "1", features = ["derive"] }
 serde_json = "1"
-toml       = "0.8"
+toml       = "1.2"
 
 # CLI
 clap = { version = "4", features = ["derive"] }
 
 # Schedule
-croner    = "4"
+croner    = "5"
 chrono    = { version = "0.4", features = ["serde"] }
 chrono-tz = "0.10"
 

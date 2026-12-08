@@ -5,11 +5,18 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
+    ignore:
+      # Keep grammers-session on the same 0.x line as grammers-client.
+      - dependency-name: "grammers-session"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
+    ignore:
+      # dtolnay/rust-toolchain tags future Rust versions. Update it with rust-toolchain.toml and Dockerfile by hand.
+      - dependency-name: "dtolnay/rust-toolchain"
 
   - package-ecosystem: docker
     directory: /
