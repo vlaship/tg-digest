@@ -9,7 +9,7 @@ license = "MIT"
 [dependencies]
 # Telegram MTProto (personal account, not the Bot API). The crate is pre-1.0 — the API changes between
 # minor versions, check signatures at https://docs.rs/grammers-client/0.10.0/
-grammers-client  = { version = "0.10", features = ["html", "parse_invite_link"] }
+grammers-client  = { version = "0.12", features = ["html", "parse_invite_link"] }
 grammers-session = "0.10"
 
 # Async runtime
