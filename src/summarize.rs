@@ -1117,7 +1117,7 @@ impl Summarizer {
         let schema_path = work.path().join("schema.json");
         std::fs::write(&schema_path, &schema_json)
             .context("could not write the schema file for the CLI")?;
-        let prompt = format!("{system}\n\n{user}\n\n{}", digest::schema_in_prompt());
+        let prompt = cli_prompt(system, user);
         let stdin_payload = format_cli_stdin(preset, &prompt)?;
         let mut argv = expand_cli_args(
             &preset.command,
@@ -1704,6 +1704,19 @@ fn expand_cli_args(
             out
         })
         .collect()
+}
+
+/// Told to agent CLIs so the model does not inspect the temp folder or run
+/// commands. Not a security boundary: the preset must still turn off tools.
+const CLI_NO_TOOLS: &str =
+    "Do not call any tools, do not run shell commands, and do not read or list files. \
+All posts are in this prompt. Answer directly with the JSON digest only.";
+
+fn cli_prompt(system: &str, user: &str) -> String {
+    format!(
+        "{system}\n\n{user}\n\n{CLI_NO_TOOLS}\n\n{}",
+        digest::schema_in_prompt()
+    )
 }
 
 fn format_cli_stdin(preset: &CliPreset, prompt: &str) -> Result<String> {
@@ -2451,5 +2464,14 @@ mod cli_tests {
         assert_eq!(tail_chars("hello", 5), "hello");
         assert_eq!(tail_chars("hello world", 5), "world");
         assert_eq!(tail_chars("Привет мир 🚀!", 6), "мир 🚀!");
+    }
+
+    #[test]
+    fn cli_prompt_forbids_tools() {
+        let prompt = cli_prompt("SYS", "USER");
+        assert!(prompt.contains("SYS"));
+        assert!(prompt.contains("USER"));
+        assert!(prompt.contains(CLI_NO_TOOLS));
+        assert!(prompt.contains(&digest::schema_in_prompt()));
     }
 }

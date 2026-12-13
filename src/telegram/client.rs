@@ -26,7 +26,7 @@ use grammers_session::storages::SqliteSession;
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
 use grammers_session::updates::UpdatesLike;
 use grammers_session::Session as _;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 
 use crate::cancel::Cancel;
 use crate::config::Config;
@@ -44,7 +44,7 @@ const MAX_FLOOD_WAIT: Duration = Duration::from_secs(600);
 pub struct Session {
     pub client: Client,
     pub session: Arc<SqliteSession>,
-    pub updates: UnboundedReceiver<UpdatesLike>,
+    pub updates: Receiver<UpdatesLike>,
 }
 
 /// Connect the personal account: it reads the channels.
@@ -430,7 +430,7 @@ async fn remember_self(session: &Session, user: tl::enums::User) -> Result<()> {
     };
     session
         .session
-        .cache_peer(&grammers_session::types::PeerInfo::User {
+        .cache_peer(grammers_session::types::PeerInfo::User {
             id: user.id,
             auth: user.access_hash.map(PeerAuth::from_hash),
             bot: Some(user.bot),
@@ -701,7 +701,8 @@ async fn fetch_channel(
 
         let Some(message) = next else { break };
 
-        if reached_border(message.id(), message.date(), channel.last_msg_id, since) {
+        let date = message_date(&message);
+        if reached_border(message.id(), date, channel.last_msg_id, since) {
             break;
         }
 
@@ -717,7 +718,7 @@ async fn fetch_channel(
 
         raw.push(RawMessage {
             id: message.id(),
-            date: message.date(),
+            date,
             grouped_id: message.grouped_id(),
             text: with_hidden_links(message.text(), message.fmt_entities()),
             forward: forward_origin(message.forward_header().as_ref()),
@@ -726,6 +727,13 @@ async fn fetch_channel(
     }
 
     Ok(assemble(&raw, cfg.telegram.min_post_chars))
+}
+
+/// Convert a grammers message timestamp to `chrono::DateTime<Utc>`.
+pub(crate) fn message_date(message: &grammers_client::message::Message) -> DateTime<Utc> {
+    let ts = message.date();
+    DateTime::from_timestamp(ts.as_second(), ts.subsec_nanosecond().max(0) as u32)
+        .unwrap_or_default()
 }
 
 /// The collection limit. With cursor 0 (a new or reset channel) we take a window by

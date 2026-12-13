@@ -12,7 +12,7 @@ use grammers_session::types::{PeerId, PeerRef};
 use grammers_session::updates::UpdatesLike;
 use grammers_session::Session as _;
 use std::sync::Arc;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 
 use crate::config::Config;
 use crate::telegram::client;
@@ -31,7 +31,7 @@ pub struct Bot {
 
 /// Connect the bot and log in with the token. A bot needs no code and no password,
 /// so this happens on start, without `login`.
-pub async fn connect(cfg: &Config, owner: PeerId) -> Result<(Bot, UnboundedReceiver<UpdatesLike>)> {
+pub async fn connect(cfg: &Config, owner: PeerId) -> Result<(Bot, Receiver<UpdatesLike>)> {
     let token = cfg.telegram.bot.token.trim();
     if token.is_empty() {
         bail!(
