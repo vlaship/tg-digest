@@ -9,8 +9,8 @@ license = "MIT"
 [dependencies]
 # Telegram MTProto (personal account, not the Bot API). The crate is pre-1.0 — the API changes between
 # minor versions, check signatures at https://docs.rs/grammers-client/0.10.0/
-grammers-client  = { version = "0.10", features = ["html", "parse_invite_link"] }
-grammers-session = "0.10"
+grammers-client  = { version = "0.12", features = ["html", "parse_invite_link"] }
+grammers-session = "0.12"
 
 # Async runtime
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "fs", "signal", "sync", "process", "io-util"] }
@@ -22,7 +22,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 
 # Database: channels, cursors, journal of runs and delivery. The same version that
 # grammers-session pulls in, so we do not add a second SQLite to the binary.
-libsql = { version = "0.9", default-features = false, features = ["core"] }
+libsql = { version = "0.10", default-features = false, features = ["core"] }
 
 # Config and serialization
 serde      = { version = "1", features = ["derive"] }

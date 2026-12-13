@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
 use crate::db::{Channel, Db};
-use crate::telegram::client::peer_ref;
+use crate::telegram::client::{message_date, peer_ref};
 
 /// A Telegram channel with its `access_hash`: with it we can read the channel without a
 /// new resolve — this is why private channels work.
@@ -298,7 +298,7 @@ pub async fn last_message(
         .next()
         .await
         .with_context(|| format!("could not read the last message of channel id {}", peer.id))?;
-    Ok(last.map(|m| (m.id(), m.date())))
+    Ok(last.map(|m| (m.id(), message_date(&m))))
 }
 
 /// Id of the newest message in the channel, `None` if the channel has no messages.

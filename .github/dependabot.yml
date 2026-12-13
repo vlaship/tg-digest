@@ -9,6 +9,9 @@ updates:
       # Keep grammers-session on the same 0.x line as grammers-client.
       - dependency-name: "grammers-session"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # Keep libsql on the same 0.x line as grammers-session.
+      - dependency-name: "libsql"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

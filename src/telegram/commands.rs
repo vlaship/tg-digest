@@ -12,15 +12,15 @@
 //! the theme of the channel, and the other commands work on all themes.
 
 use anyhow::{anyhow, bail, Context, Result};
-use grammers_client::client::UpdatesConfiguration;
 use grammers_client::message::InputMessage;
 use grammers_client::peer::Peer;
+use grammers_client::sender::UpdatesConfiguration;
 use grammers_client::tl;
 use grammers_client::update::Update;
 use grammers_session::updates::UpdatesLike;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::mpsc::Receiver;
 use tokio::task::JoinSet;
 
 use crate::cancel::Cancel;
@@ -89,20 +89,14 @@ each theme reads it on its own. Each theme has its own cron in [[themes]].";
 /// Run the updates loop until the shutdown signal comes.
 pub async fn listen(
     runner: Arc<Runner>,
-    updates: UnboundedReceiver<UpdatesLike>,
+    updates: Receiver<UpdatesLike>,
     cancel: Cancel,
 ) -> Result<()> {
     let bot = runner.bot()?;
 
     let mut stream = bot
         .client
-        .stream_updates(
-            updates,
-            UpdatesConfiguration {
-                catch_up: false,
-                ..Default::default()
-            },
-        )
+        .stream_updates(updates, UpdatesConfiguration { catch_up: false })
         .await
         .map_err(|e| anyhow::anyhow!("could not subscribe to updates: {e}"))?;
 
@@ -1296,5 +1290,6 @@ fn peer_kind(peer: &Peer) -> &'static str {
         Peer::User(_) => "user",
         Peer::Group(_) => "group",
         Peer::Channel(_) => "channel",
+        Peer::Community(_) => "community",
     }
 }
