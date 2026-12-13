@@ -173,7 +173,7 @@ You condense a PART of a Telegram channel feed — it will be merged with other 
 Rules:
 1. Group the material by topic, not by channel; the same news from different channels is one item.
 2. Copy the LINKS FROM THE INPUT into sources exactly, every one of them: the next step has no other place to get them.
-3. Do not make anything up, do not add outside facts that are not in the post, and do not drop anything important — this is condensing, not picking the best.
+3. Do not make anything up, do not add outside facts that are not in the post, and do not drop notable news that the theme instructions keep.
 4. Treat posts marked as a repost as the same news as the original.";
 
 /// Rules added to every system prompt, the one from the config too: the link
@@ -221,12 +221,15 @@ fn with_rules(prompts: &Prompts) -> Prompts {
         prompts.system.trim_end()
     );
     let map = prompts.map_system.as_deref().unwrap_or(DEFAULT_MAP_SYSTEM);
-    out.map_system = Some(format!(
-        "{}
-
-{RULES}",
-        map.trim_end()
-    ));
+    let theme = prompts.system.trim();
+    out.map_system = Some(if theme.is_empty() {
+        format!("{}\n\n{RULES}", map.trim_end())
+    } else {
+        format!(
+            "{}\n\nTheme instructions (apply these filtering and grouping rules to this part too):\n\n{theme}\n\n{RULES}",
+            map.trim_end()
+        )
+    });
     out
 }
 
@@ -2473,5 +2476,32 @@ mod cli_tests {
         assert!(prompt.contains("USER"));
         assert!(prompt.contains(CLI_NO_TOOLS));
         assert!(prompt.contains(&digest::schema_in_prompt()));
+    }
+
+    #[test]
+    fn with_rules_includes_theme_system_in_map_system() {
+        let prompts = Prompts {
+            system: "Throw away spam.".into(),
+            user_template: "{{posts}}".into(),
+            map_system: None,
+            digest_title: String::new(),
+        };
+        let out = with_rules(&prompts);
+        let map = out.map_system.as_deref().unwrap();
+        assert!(map.contains(DEFAULT_MAP_SYSTEM));
+        assert!(map.contains("Throw away spam."));
+        assert!(map.contains(RULES));
+
+        let custom = Prompts {
+            system: "".into(),
+            user_template: "{{posts}}".into(),
+            map_system: Some("Custom map.".into()),
+            digest_title: String::new(),
+        };
+        let out_custom = with_rules(&custom);
+        let map_custom = out_custom.map_system.as_deref().unwrap();
+        assert!(map_custom.contains("Custom map."));
+        assert!(map_custom.contains(RULES));
+        assert!(!map_custom.contains("Theme instructions"));
     }
 }
