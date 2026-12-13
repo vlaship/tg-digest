@@ -1201,6 +1201,14 @@ impl Summarizer {
             );
         }
         let Some(answer) = parsed.answer else {
+            tracing::warn!(
+                preset = %call.preset,
+                stdout_chars = stdout.chars().count(),
+                stderr_chars = stderr.chars().count(),
+                stdout_tail = %tail_chars(&stdout, BROKEN_ANSWER_CHARS),
+                stderr_tail = %tail_chars(&stderr, 500),
+                "CLI exited with code 0 but wrote no answer"
+            );
             return Err(BrokenAnswer("the CLI wrote no answer on stdout".into()).into());
         };
         let digest = digest_from_cli_value(answer)?;
@@ -1982,6 +1990,15 @@ fn digest_from_cli_value(value: Value) -> Result<Digest> {
     }
 }
 
+/// Last `max_chars` characters of `text` (trimmed), on a UTF-8 boundary.
+fn tail_chars(text: &str, max_chars: usize) -> &str {
+    let text = text.trim();
+    match text.char_indices().rev().nth(max_chars) {
+        Some((idx, ch)) => &text[idx + ch.len_utf8()..],
+        None => text,
+    }
+}
+
 fn cli_api_error(
     api: Cow<'static, str>,
     login: Option<String>,
@@ -2423,5 +2440,16 @@ mod cli_tests {
         );
         let api = err.downcast_ref::<ApiError>().unwrap();
         assert_eq!(api.kind, ApiErrorKind::Auth);
+    }
+
+    #[test]
+    fn tail_chars_handles_short_long_and_utf8() {
+        assert_eq!(tail_chars("", 10), "");
+        assert_eq!(tail_chars("   \n\t  ", 10), "");
+        assert_eq!(tail_chars("abc", 0), "");
+        assert_eq!(tail_chars("  hello  ", 10), "hello");
+        assert_eq!(tail_chars("hello", 5), "hello");
+        assert_eq!(tail_chars("hello world", 5), "world");
+        assert_eq!(tail_chars("Привет мир 🚀!", 6), "мир 🚀!");
     }
 }
