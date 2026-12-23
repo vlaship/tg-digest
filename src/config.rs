@@ -271,6 +271,11 @@ pub struct CliPreset {
     /// `{prompt}` is replaced with the prompt encoded as a JSON string, then `\n`.
     #[serde(default)]
     pub stdin_json: Option<String>,
+    /// The CLI cuts a longer prompt without an error. The whole prompt (system
+    /// prompt, posts, schema) is kept under this size. Bytes, not characters: a
+    /// Cyrillic letter is two bytes.
+    #[serde(default)]
+    pub max_prompt_bytes: Option<usize>,
     /// When set, `/model` and config checks refuse any other CLI model.
     #[serde(default)]
     pub allowed_models: Option<Vec<String>>,
@@ -990,6 +995,9 @@ fn validate_cli_presets(cli: &Provider) -> Result<()> {
         }
         if preset.settings.max_input_chars.is_none() {
             bail!("{path}: max_input_chars must be set on the preset itself");
+        }
+        if preset.max_prompt_bytes == Some(0) {
+            bail!("{path}: max_prompt_bytes must be more than 0");
         }
         if preset.settings.request_timeout_secs.is_none() {
             bail!("{path}: request_timeout_secs must be set on the preset itself");

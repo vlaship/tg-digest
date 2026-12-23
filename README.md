@@ -122,6 +122,11 @@ A read-only mode is not enough: a channel post can ask the agent to read
 Before publish, the service also refuses a digest that contains a secret from
 `config.toml`.
 
+Some CLIs cut a long prompt without an error (`agy` keeps the first 191584
+bytes). Then the model does not see the posts. Set `max_prompt_bytes` in the
+preset. The service then splits the posts, and shortens the stories of the last
+digest, so that each prompt fits.
+
 Compose sets `mem_limit: 1g` because Node CLIs share the container. Without
 `cli` models, 128m is enough. `opencode` with `--standalone` starts its own
 server per request; map-reduce can use more memory and grows
