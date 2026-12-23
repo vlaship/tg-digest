@@ -467,6 +467,10 @@ pub struct Prompts {
     pub map_system: Option<String>,
     /// Digest title of the theme.
     pub digest_title: String,
+    /// The stories of the last digest, one per line (`run::with_previous_topics`).
+    /// Empty: there are none. They are not in `system`: the map step must not get
+    /// them, or a long list is paid for with every part.
+    pub previous_topics: String,
 }
 
 impl Config {
@@ -502,6 +506,7 @@ impl Config {
                     user_template: self.prompts.user_template.clone(),
                     map_system: self.prompts.map_system.clone(),
                     digest_title: t.title.clone(),
+                    previous_topics: String::new(),
                 },
                 cron: t.cron.clone(),
                 destination: t

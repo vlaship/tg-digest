@@ -139,7 +139,10 @@ have `additionalProperties: false`.
 map-reduce (`summarize.rs`):
 
 - The input is split into parts. Each part is condensed by its own request. Then
-  the parts are merged with the shared system prompt.
+  the parts are merged with the system prompt of the theme and `MERGE_RULES`. The
+  parts are filtered already, so a merge step only joins topics about the same
+  event and must not filter again. The log has the number of topics before and
+  after (`topics merged`), and a warning when more than a quarter is lost.
 - Parts are split by channel. A channel is split only if it alone does not fit
   the budget.
 - If the summaries together are bigger than the part budget (`max_input_chars / 2`),
@@ -168,7 +171,8 @@ map-reduce (`summarize.rs`):
 
 **No story twice in a row.** Each run saves its topics (`runs.digest_topics`). The
 next run adds the topics of the last delivered digest to the system prompt and asks
-the model not to repeat them, only to write what is really new.
+the model not to repeat them, only to write what is really new. In map-reduce only the
+final request gets this list, not the parts: it can be 50k characters.
 
 **A repost is marked with its source.** Without the "repost from: …" label the
 model sees a repost and its original as two news items and does not merge them.
