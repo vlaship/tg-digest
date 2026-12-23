@@ -1002,19 +1002,11 @@ fn short_topic(title: &str, summary: &str) -> String {
     format!("{title} — {text}")
 }
 
-/// The system prompt plus the topics of the last delivered digest, so the model does
-/// not send the same stories again. Without old topics the prompts stay as they are.
+/// The prompts plus the topics of the last delivered digest, so the model does not
+/// send the same stories again. `summarize.rs` adds them to the request that writes
+/// the digest. Without old topics the prompts stay as they are.
 fn with_previous_topics(prompts: &Prompts, previous: &[String]) -> Prompts {
-    if previous.is_empty() {
-        return prompts.clone();
-    }
-    let list: String = previous.iter().map(|t| format!("- {t}\n")).collect();
     let mut out = prompts.clone();
-    out.system = format!(
-        "{}\n\nThe last digest already had these stories:\n{list}\
-         Do NOT repeat them. Leave a story out if the new posts only say the same again. \
-         If there is real news about one of them, write only what is new.",
-        prompts.system.trim_end()
-    );
+    out.previous_topics = previous.iter().map(|t| format!("- {t}\n")).collect();
     out
 }
