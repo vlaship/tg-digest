@@ -29,13 +29,14 @@ ARG GIT_SHA=""
 # The file time must change, or cargo reuses the stub.
 RUN touch src/main.rs && cargo build --release --locked
 
-# Node 22 LTS for agent CLIs installed into the volume (not into this image).
+# Node for agent CLIs installed into the volume (not into this image).
 # Bookworm apt still has Node 18 (EOL); CLIs need 20+.
 FROM node:26-bookworm-slim@sha256:4a5807762790d6e489c993634938788d597859e636be4c5219f4f3690119ba2f AS node
 
+# libatomic1: the node binary needs it, and debian-slim does not have it.
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl util-linux \
+    && apt-get install -y --no-install-recommends ca-certificates curl libatomic1 util-linux \
     && rm -rf /var/lib/apt/lists/* \
     && echo 'digest:x:1000:1000::/data:/bin/sh' >> /etc/passwd \
     && echo 'digest:x:1000:' >> /etc/group \
@@ -43,10 +44,13 @@ RUN apt-get update \
     && chown 1000:1000 /data
 
 # Node + npm from the official image (not apt). CLIs themselves live in /data.
+# The version calls stop the build when node lacks a system library.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -sf ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+    && ln -sf ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx \
+    && node --version \
+    && npm --version
 
 # All working files are in the volume: config.toml, tg.session, digest.db,
 # and agent CLIs under /data/tools and /data/.local.
