@@ -263,6 +263,9 @@ request_timeout_secs = 1200
 # #            "--print-timeout", "1800s"]
 # # model_args = ["--model", "{model}"]
 # # stdin_json = '{"event":"user","message":{"content":{prompt}}}'
+# # # agy reads only the first 191584 bytes of a prompt and cuts the rest without
+# # # an error. Bytes, not characters: a Cyrillic letter is two bytes.
+# # max_prompt_bytes = 180000
 # # output = "events"
 # # event_type = "/event"
 # # answer_event = "result"

@@ -166,6 +166,11 @@ map-reduce (`summarize.rs`):
   summary) fails the run. A model with a window of a million
   tokens needs `max_input_chars` in the config, or the first request is always the
   whole feed.
+- A CLI can cut a long prompt without an error (`agy`). `max_prompt_bytes` of the
+  preset is the limit for the whole prompt, in bytes. `fit_previous` shortens each
+  story of the last digest (all stories stay, with a warning in the log).
+  `prompt_limits` gives the rest of the bytes to the posts, and a bigger input goes
+  to map-reduce. `run_cli` refuses a prompt that is still too big.
 - `max_posts_per_channel` is a safety limit. A channel that hits it is removed
   from the run completely, and its cursor does not move.
 

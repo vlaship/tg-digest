@@ -312,6 +312,94 @@ impl Limits {
     }
 }
 
+/// One Telegram post has up to 4096 characters. With less room than this (in
+/// characters) a part cannot hold even one long post with its header.
+const MIN_POSTS_ROOM: usize = 5_000;
+
+/// The stories of the last digest get at most this part of `max_prompt_bytes`.
+const PREVIOUS_SHARE: usize = 3;
+
+/// Shorten the stories of the last digest for a CLI with a prompt limit. Every
+/// story stays, only its text gets shorter: the start (the title) is enough to
+/// know it.
+fn fit_previous(prompts: &Prompts, max_bytes: Option<usize>) -> Prompts {
+    let mut out = prompts.clone();
+    let Some(max) = max_bytes else { return out };
+    let budget = max / PREVIOUS_SHARE;
+    let before = prompts.previous_topics.len();
+    if before <= budget {
+        return out;
+    }
+    let stories = prompts.previous_topics.lines().count();
+    // One byte of each share is for the line break.
+    let share = (budget / stories).saturating_sub(1);
+    out.previous_topics = prompts
+        .previous_topics
+        .lines()
+        .map(|line| format!("{}\n", head_bytes(line, share)))
+        .collect();
+    tracing::warn!(
+        stories,
+        bytes = before,
+        kept_bytes = out.previous_topics.len(),
+        "the stories of the last digest are too long for the CLI prompt, shortening each one"
+    );
+    out
+}
+
+/// The start of `text`, at most `max` bytes, on a UTF-8 boundary.
+fn head_bytes(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let end = (0..=max)
+        .rev()
+        .find(|i| text.is_char_boundary(*i))
+        .unwrap_or(0);
+    &text[..end]
+}
+
+/// The limits for one run. `max_input_chars` counts only the posts, but
+/// `max_prompt_bytes` is for the whole prompt: we take off the biggest system
+/// prompt, the template, the schema and the repair line. The rest is for the posts,
+/// two bytes for a character (Cyrillic).
+fn prompt_limits(
+    prompts: &StepPrompts,
+    limits: Limits,
+    max_bytes: Option<usize>,
+) -> Result<Limits> {
+    let Some(max) = max_bytes else {
+        return Ok(limits);
+    };
+    let system = [
+        &prompts.system,
+        &prompts.map_system,
+        &prompts.reduce_system,
+        &prompts.final_system,
+    ]
+    .into_iter()
+    .max_by_key(|text| text.len())
+    .map_or("", |text| text.as_str());
+    let template = prompts
+        .user_template
+        .len()
+        .max(prompts.merge_template.len());
+    let fixed =
+        cli_prompt(system, "").len() + template + STUB_REPAIR.len().max(TOO_FEW_REPAIR.len());
+    let room = max.saturating_sub(fixed) / 2;
+    if room < MIN_POSTS_ROOM {
+        bail!(
+            "the prompts take {fixed} bytes of max_prompt_bytes = {max}, there is no room for posts: \
+             make the system prompt of the theme shorter or use another model"
+        );
+    }
+    Ok(Limits {
+        input: limits.input.min(room),
+        batch: limits.batch.min(room),
+        ..limits
+    })
+}
+
 pub struct Summarizer {
     http: reqwest::Client,
     backend: Backend,
@@ -548,7 +636,9 @@ impl Summarizer {
         } else {
             None
         };
-        let prompts = &step_prompts(prompts);
+        let max_bytes = self.max_prompt_bytes();
+        let prompts = &step_prompts(&fit_previous(prompts, max_bytes));
+        let limits = prompt_limits(prompts, self.limits, max_bytes)?;
         let now = Utc::now();
         let user_prompt = digest::render_user_prompt(
             &prompts.user_template,
@@ -564,11 +654,11 @@ impl Summarizer {
         tracing::info!(
             posts = posts.len(),
             chars,
-            limit = self.limits.input,
+            limit = limits.input,
             "input for the model"
         );
-        let mut batch = self.limits.batch;
-        if chars <= self.limits.input {
+        let mut batch = limits.batch;
+        if chars <= limits.input {
             match self
                 .ask(
                     "digest",
@@ -601,6 +691,7 @@ impl Summarizer {
         self.map_reduce(
             prompts,
             posts,
+            limits,
             batch,
             lookback_hours,
             channel_count,
@@ -621,6 +712,7 @@ impl Summarizer {
         &self,
         prompts: &StepPrompts,
         posts: &[Post],
+        limits: Limits,
         batch: usize,
         lookback_hours: i64,
         channel_count: usize,
@@ -725,9 +817,9 @@ impl Summarizer {
                 let (first, second) = partials.split_at(partials.len() / 2);
                 vec![first, second]
             } else {
-                match plan_reduce(&partials, prompt_chars, stage, self.limits) {
+                match plan_reduce(&partials, prompt_chars, stage, limits) {
                     ReduceStep::Ready => {
-                        ensure_fits(&reduce_prompt, partials.len(), self.limits)?;
+                        ensure_fits(&reduce_prompt, partials.len(), limits)?;
                         match self
                             .ask(
                                 "final",
@@ -759,7 +851,7 @@ impl Summarizer {
                             Err(e)
                                 if partials.len() > 1 && format!("{e:#}").contains(CUT_ANSWER) =>
                             {
-                                if stage <= self.limits.stages {
+                                if stage <= limits.stages {
                                     tracing::warn!(
                                         stage,
                                         partials = partials.len(),
@@ -784,12 +876,12 @@ impl Summarizer {
                             chars = digest::partials_size(&partials),
                             "summaries cannot be split further"
                         );
-                        if ensure_fits(&reduce_prompt, partials.len(), self.limits).is_err()
+                        if ensure_fits(&reduce_prompt, partials.len(), limits).is_err()
                             && partials.len() > 1
                         {
                             return Ok(keep_partials(partials, input_tokens, output_tokens));
                         }
-                        ensure_fits(&reduce_prompt, partials.len(), self.limits)?;
+                        ensure_fits(&reduce_prompt, partials.len(), limits)?;
                         match self
                             .ask(
                                 "final",
@@ -1161,6 +1253,11 @@ impl Summarizer {
         }
     }
 
+    /// How many bytes of the prompt the CLI reads (`max_prompt_bytes`).
+    fn max_prompt_bytes(&self) -> Option<usize> {
+        self.backend.0.cli.as_ref()?.config.max_prompt_bytes
+    }
+
     /// Run the agent CLI once: prompt on stdin, parse stdout by the preset.
     async fn run_cli(&self, system: &str, user: &str, cancel: &Cancel) -> Result<Summary> {
         let call = self
@@ -1177,6 +1274,16 @@ impl Summarizer {
         std::fs::write(&schema_path, &schema_json)
             .context("could not write the schema file for the CLI")?;
         let prompt = cli_prompt(system, user);
+        // `prompt_limits` counts two bytes for a character, so a text with many
+        // emoji can still be too big. The CLI would cut it and say nothing.
+        if let Some(max) = preset.max_prompt_bytes.filter(|max| prompt.len() > *max) {
+            bail!(
+                "the prompt for the CLI {} is too big: {} bytes with max_prompt_bytes = {max}. \
+                 Cursors not moved, the posts go into the next run",
+                call.preset,
+                prompt.len()
+            );
+        }
         let stdin_payload = format_cli_stdin(preset, &prompt)?;
         let mut argv = expand_cli_args(
             &preset.command,
@@ -2214,6 +2321,7 @@ mod cli_tests {
             model_args: vec!["--model".into(), "{model}".into()],
             stdin_arg: None,
             stdin_json: None,
+            max_prompt_bytes: None,
             allowed_models: None,
             output: CliOutput::Events,
             answer: Some("/part/text".into()),
@@ -2325,6 +2433,7 @@ mod cli_tests {
             model_args: Vec::new(),
             stdin_arg: None,
             stdin_json: None,
+            max_prompt_bytes: None,
             allowed_models: None,
             output: CliOutput::Json,
             answer: None,
@@ -2483,6 +2592,7 @@ mod cli_tests {
             model_args: vec!["--model".into(), "{model}".into()],
             stdin_arg: None,
             stdin_json: Some(r#"{"event":"user","message":{"content":{prompt}}}"#.into()),
+            max_prompt_bytes: None,
             allowed_models: None,
             output: CliOutput::Events,
             answer: Some("/result/structured_output".into()),
@@ -2499,6 +2609,70 @@ mod cli_tests {
             settings: Default::default(),
             models: Default::default(),
         }
+    }
+
+    fn long_prompts(stories: usize) -> Prompts {
+        Prompts {
+            digest_title: String::new(),
+            system: "Тема".into(),
+            user_template: "{{posts}}".into(),
+            map_system: None,
+            previous_topics: (0..stories)
+                .map(|i| format!("- История {i} — {}\n", "текст ".repeat(50)))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn prompt_with_long_previous_topics_fits_max_prompt_bytes() {
+        let max = 180_000;
+        let prompts = long_prompts(700);
+        assert!(prompts.previous_topics.len() > max);
+
+        let fitted = fit_previous(&prompts, Some(max));
+        assert!(fitted.previous_topics.len() <= max / PREVIOUS_SHARE);
+        assert_eq!(fitted.previous_topics.lines().count(), 700);
+        assert!(fitted.previous_topics.contains("- История 699 —"));
+
+        let steps = step_prompts(&fitted);
+        let limits = prompt_limits(&steps, Limits::new(600_000), Some(max)).unwrap();
+        assert!(limits.input > 40_000, "{limits:?}");
+        assert!(limits.batch <= limits.input);
+        let user = format!(
+            "{}{}\n\n{STUB_REPAIR}",
+            steps.merge_template,
+            "ж".repeat(limits.input)
+        );
+        assert!(cli_prompt(&steps.final_system, &user).len() <= max);
+    }
+
+    #[test]
+    fn without_max_prompt_bytes_nothing_changes() {
+        let prompts = long_prompts(700);
+        let same = fit_previous(&prompts, None);
+        assert_eq!(same.previous_topics, prompts.previous_topics);
+        let limits = prompt_limits(&step_prompts(&same), Limits::new(600_000), None).unwrap();
+        assert_eq!((limits.input, limits.batch), (600_000, 300_000));
+    }
+
+    #[test]
+    fn prompt_limits_need_room_for_posts() {
+        let steps = step_prompts(&long_prompts(0));
+        let err = prompt_limits(&steps, Limits::new(600_000), Some(2_000)).unwrap_err();
+        assert!(err.to_string().contains("no room for posts"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn too_big_cli_prompt_is_refused_before_the_start() {
+        let data = tempfile::tempdir().unwrap();
+        let mut spec = stub_spec(vec!["tg-digest-no-such-cli-binary-xyz".into()], 30);
+        spec.cli.as_mut().unwrap().config.max_prompt_bytes = Some(5_000);
+        let err = Summarizer::new(&spec, data.path())
+            .unwrap()
+            .run_cli("sys", &"ж".repeat(5_000), &Cancel::never())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("max_prompt_bytes"), "{err:#}");
     }
 
     #[test]
