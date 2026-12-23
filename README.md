@@ -71,12 +71,15 @@ only builds, unless you tick "publish".
 `compose.yaml` uses `latest`, so `docker compose pull` takes the new image.
 For one exact build, put its tag in `image:`.
 
-Two short forms are in the `Makefile`:
+Short forms are in the `Makefile`. Each one has a one-letter name:
 
-- `make update` — `docker compose pull`, `up -d`, then follow the logs;
-- `make restart` — restart the container (it reads `data/config.toml` again),
+- `make update` (`make u`) — `docker compose pull`, `up -d`, then follow the logs;
+- `make restart` (`make r`) — restart the container (it reads `data/config.toml` again),
   then follow the logs;
-- `make update-agents` — install or update agent CLIs into `data/` (Node tools
+- `make stop` (`make s`) — stop the container;
+- `make logs` (`make l`) — follow the logs;
+- `make cfg` (`make c`) — open `data/config.toml` in `nano`;
+- `make update-agents` (`make t`) — install or update agent CLIs into `data/` (Node tools
   under `data/tools`, other installers under `data/.local/bin`).
 
 `Ctrl+C` stops following the logs, the container keeps running.

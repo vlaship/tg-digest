@@ -53,7 +53,8 @@ Enforce strict Controlled Technical Language across all responses:
 - `cargo run -- --config config.toml serve` — run the scheduler and the command listener.
 - `docker compose run --rm -it tg-digest login`, then `docker compose up -d --build` — the normal deploy.
 - `make update` — pull the CI image, start it, follow the logs; `make restart` —
-  restart the container, follow the logs.
+  restart the container, follow the logs. Also `stop`, `logs`, `cfg` and
+  `update-agents`. Short names: `make u`, `r`, `s`, `l`, `c`, `t`.
 
 The CLI default paths point to `/data`, the container volume. When you run
 locally, pass `--config` and set `data_dir` (for example `"data"`). The database
