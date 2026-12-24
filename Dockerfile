@@ -8,7 +8,7 @@
 # The build image is Rust 1.99.1, the same version as rust-toolchain.toml and CI.
 # That file is not copied in: rustup would download rustfmt and clippy for it,
 # and the build needs neither. Change the tag, the digest and the file together.
-FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS build
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 WORKDIR /src
 
 # Copy only the manifests first: the dependency layer survives changes in src/.
