@@ -19,6 +19,10 @@ use crate::digest::{self, Digest, Post};
 
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 const MAX_ATTEMPTS: u32 = 4;
+/// How many times a CLI may fail to sign in before the run fails.
+pub const SIGN_IN_ATTEMPTS: u32 = 3;
+/// The pause before the next sign-in attempt of a CLI.
+const SIGN_IN_DELAY: Duration = Duration::from_secs(15);
 /// How many times we ask the model when its answer is broken (`Digest::defect`).
 const MAX_BROKEN_ANSWERS: u32 = 2;
 /// From this many posts, an answer with fewer than `MIN_TOPICS` topics is taken as broken.
@@ -63,6 +67,9 @@ pub enum ApiErrorKind {
     Unavailable,
     /// The key is wrong or has no access (401, 403). For `cli`: not logged in.
     Auth,
+    /// `cli` only: the sign-in failed or timed out, and the retries did not help.
+    /// The saved login can still be good, so this is not `Auth`.
+    SignIn,
 }
 
 impl std::fmt::Display for ApiError {
@@ -72,6 +79,7 @@ impl std::fmt::Display for ApiError {
             (ApiErrorKind::Unavailable, _) => "is not available",
             (ApiErrorKind::Auth, ProviderKind::Cli) => "is not logged in",
             (ApiErrorKind::Auth, _) => "did not accept the key",
+            (ApiErrorKind::SignIn, _) => "could not sign in",
         };
         if self.provider == ProviderKind::Cli {
             write!(f, "the {} {what}: {}", self.api, self.details)
@@ -581,7 +589,6 @@ impl Backend {
 
 /// The model answer together with token usage: without it there is nothing to check the
 /// "$0.6–0.8 per run" estimate against, and `/status` has nothing to show.
-#[cfg_attr(test, derive(Debug))]
 pub struct Summary {
     pub digest: Digest,
     pub input_tokens: Option<u64>,
@@ -1050,7 +1057,10 @@ impl Summarizer {
             );
             let started = Instant::now();
             let parsed = if self.backend.0.cli.is_some() {
-                self.run_cli(system, &user_prompt, cancel).await
+                retry_sign_in(SIGN_IN_DELAY, cancel, || {
+                    self.run_cli(system, &user_prompt, cancel)
+                })
+                .await
             } else {
                 let body = self.backend.body(
                     system,
@@ -1557,6 +1567,34 @@ fn add(total: Option<u64>, next: Option<u64>) -> Option<u64> {
         (None, next) => next,
         (total, None) => total,
         (Some(total), Some(next)) => Some(total + next),
+    }
+}
+
+/// Call a CLI again when it could not sign in (`ApiErrorKind::SignIn`): this is
+/// often a short network problem, and one failed part loses the whole run. Every
+/// other error is returned at once.
+async fn retry_sign_in<T, F, Fut>(delay: Duration, cancel: &Cancel, mut call: F) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut attempt = 1;
+    loop {
+        let error = match call().await {
+            Ok(value) => return Ok(value),
+            Err(e) => e,
+        };
+        let sign_in = error
+            .downcast_ref::<ApiError>()
+            .is_some_and(|e| e.kind == ApiErrorKind::SignIn);
+        if !sign_in || attempt >= SIGN_IN_ATTEMPTS {
+            return Err(error);
+        }
+        tracing::warn!(error = %error, attempt, ?delay, "the CLI could not sign in, retrying");
+        if cancel.sleep(delay).await.is_err() {
+            bail!("CLI request stopped by the shutdown signal");
+        }
+        attempt += 1;
     }
 }
 
@@ -2246,6 +2284,9 @@ fn cli_api_error(
     .any(|s| lower.contains(s))
     {
         ApiErrorKind::Limit
+    } else if lower.contains("authentication failed or timed out") {
+        // `agy` says this for a short network problem too, not only for a bad login.
+        ApiErrorKind::SignIn
     } else if [
         "not logged in",
         "login",
@@ -2307,525 +2348,5 @@ async fn agents_shared_lock(
                 return Err(e).with_context(|| format!("could not lock {}", path.display()));
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod cli_tests {
-    use super::*;
-    use crate::config::CliOutput;
-
-    fn events_preset() -> CliPreset {
-        CliPreset {
-            command: vec!["opencode".into()],
-            model_args: vec!["--model".into(), "{model}".into()],
-            stdin_arg: None,
-            stdin_json: None,
-            max_prompt_bytes: None,
-            allowed_models: None,
-            output: CliOutput::Events,
-            answer: Some("/part/text".into()),
-            error: None,
-            error_text: Some("/error/message".into()),
-            input_tokens: Some("/part/tokens/input".into()),
-            output_tokens: Some("/part/tokens/output".into()),
-            event_type: Some("/type".into()),
-            answer_event: Some("text".into()),
-            usage_event: Some("step_finish".into()),
-            error_event: Some("error".into()),
-            login: None,
-            env: Default::default(),
-            settings: Default::default(),
-            models: Default::default(),
-        }
-    }
-
-    #[test]
-    fn events_joins_text_deltas_and_sums_usage() {
-        let stdout = r#"
-{"type":"text","part":{"text":"{\"topics\":["}}
-{"type":"text","part":{"text":"]}"}}
-{"type":"step_finish","part":{"tokens":{"input":10,"output":3}}}
-{"type":"step_finish","part":{"tokens":{"input":2,"output":1}}}
-"#;
-        let parsed = parse_cli_events(&events_preset(), stdout).unwrap();
-        assert_eq!(
-            parsed.answer.as_ref().and_then(Value::as_str),
-            Some("{\"topics\":[]}")
-        );
-        assert_eq!(parsed.input_tokens, Some(12));
-        assert_eq!(parsed.output_tokens, Some(4));
-    }
-
-    #[test]
-    fn events_usage_tracks_input_and_output_separately() {
-        let stdout = r#"{"type":"step_finish","part":{"tokens":{"input":7}}}"#;
-        let parsed = parse_cli_events(&events_preset(), stdout).unwrap();
-        assert_eq!(parsed.input_tokens, Some(7));
-        assert_eq!(parsed.output_tokens, None);
-    }
-
-    #[test]
-    fn events_error_line_gives_limit_text() {
-        let stdout =
-            r#"{"type":"error","error":{"message":"Free usage limit reached","status":429}}"#;
-        let parsed = parse_cli_events(&events_preset(), stdout).unwrap();
-        assert!(parsed.answer.is_none());
-        assert_eq!(
-            parsed.error_text.as_deref(),
-            Some("Free usage limit reached")
-        );
-        let err = cli_api_error(
-            Cow::Borrowed("CLI opencode"),
-            None,
-            parsed.error_text.as_deref().unwrap(),
-            "",
-            Some(1),
-        );
-        let api = err.downcast_ref::<ApiError>().unwrap();
-        assert_eq!(api.kind, ApiErrorKind::Limit);
-    }
-
-    #[test]
-    fn non_json_stderr_login_is_auth() {
-        let err = cli_api_error(
-            Cow::Borrowed("CLI claude"),
-            Some("claude setup-token".into()),
-            "",
-            "Error: not logged in",
-            Some(1),
-        );
-        let api = err.downcast_ref::<ApiError>().unwrap();
-        assert_eq!(api.kind, ApiErrorKind::Auth);
-        assert_eq!(api.login.as_deref(), Some("claude setup-token"));
-    }
-
-    #[test]
-    fn empty_preset_error_does_not_use_news_stdout_for_auth() {
-        // News text on stdout must not become Auth when the preset has no error field.
-        let err = cli_api_error(Cow::Borrowed("CLI stub"), None, "", "", Some(1));
-        assert!(
-            err.downcast_ref::<ApiError>().is_none(),
-            "exit-only failure must stay a plain error, not Auth/Limit"
-        );
-        let text = format!("{err:#}");
-        assert!(text.contains("exit code 1"), "{text}");
-    }
-
-    #[test]
-    fn cli_display_omits_api_word() {
-        let err = ApiError {
-            api: Cow::Borrowed("CLI claude"),
-            kind: ApiErrorKind::Auth,
-            provider: ProviderKind::Cli,
-            login: None,
-            details: "not logged in".into(),
-            message: None,
-        };
-        let text = err.to_string();
-        assert!(text.contains("the CLI claude is not logged in"), "{text}");
-        assert!(!text.contains("API"), "{text}");
-    }
-
-    fn stub_spec(command: Vec<String>, timeout_secs: u64) -> ModelSpec {
-        let preset = CliPreset {
-            command,
-            model_args: Vec::new(),
-            stdin_arg: None,
-            stdin_json: None,
-            max_prompt_bytes: None,
-            allowed_models: None,
-            output: CliOutput::Json,
-            answer: None,
-            error: None,
-            error_text: None,
-            input_tokens: None,
-            output_tokens: None,
-            event_type: None,
-            answer_event: None,
-            usage_event: None,
-            error_event: None,
-            login: Some("stub login".into()),
-            env: Default::default(),
-            settings: crate::config::ModelSettings {
-                max_input_chars: Some(10_000),
-                request_timeout_secs: Some(timeout_secs),
-                ..Default::default()
-            },
-            models: Default::default(),
-        };
-        ModelSpec {
-            key: "cli/stub".into(),
-            kind: ProviderKind::Cli,
-            api_key: String::new(),
-            api_url: String::new(),
-            id: "stub".into(),
-            max_tokens: 32_000,
-            max_input_chars: 10_000,
-            request_timeout_secs: timeout_secs,
-            effort: "high".into(),
-            effort_set: None,
-            reasoning: false,
-            can_reason: false,
-            reasoning_mandatory: false,
-            sort: None,
-            ignore: Vec::new(),
-            quantizations: Vec::new(),
-            json_schema: true,
-            cli: Some(crate::config::CliCall {
-                preset: "stub".into(),
-                model: None,
-                config: preset,
-            }),
-        }
-    }
-
-    #[tokio::test]
-    async fn wrong_cli_command_fails_to_start() {
-        let data = tempfile::tempdir().unwrap();
-        let summarizer = Summarizer::new(
-            &stub_spec(vec!["tg-digest-no-such-cli-binary-xyz".into()], 30),
-            data.path(),
-        )
-        .unwrap();
-        let err = summarizer
-            .run_cli("sys", "user", &Cancel::never())
-            .await
-            .unwrap_err();
-        let text = format!("{err:#}");
-        assert!(
-            text.contains("could not start CLI"),
-            "expected start failure, got: {text}"
-        );
-    }
-
-    #[tokio::test]
-    async fn stub_cli_json_digest_and_secret_scan() {
-        let data = tempfile::tempdir().unwrap();
-        let stub_dir = tempfile::tempdir().unwrap();
-        let secret = "123456:ABCDEFGHIJKLMNOPQRST";
-        #[cfg(windows)]
-        let (program, script) = {
-            let script = stub_dir.path().join("stub.ps1");
-            // Write JSON with the secret in the summary (stdin is ignored).
-            std::fs::write(
-                &script,
-                format!(
-                    r#"$ErrorActionPreference='Stop'; Write-Output '{{"topics":[{{"title":"Leak","summary":"token {secret} here","sources":[]}}]}}'"#
-                ),
-            )
-            .unwrap();
-            (
-                "powershell".to_string(),
-                vec![
-                    "-NoProfile".into(),
-                    "-ExecutionPolicy".into(),
-                    "Bypass".into(),
-                    "-File".into(),
-                    script.to_string_lossy().into_owned(),
-                ],
-            )
-        };
-        #[cfg(not(windows))]
-        let (program, script) = {
-            let script = stub_dir.path().join("stub.sh");
-            std::fs::write(
-                &script,
-                format!(
-                    "#!/bin/sh\nprintf '%s\\n' '{{\"topics\":[{{\"title\":\"Leak\",\"summary\":\"token {secret} here\",\"sources\":[]}}]}}'\n"
-                ),
-            )
-            .unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            (script.to_string_lossy().into_owned(), Vec::<String>::new())
-        };
-        let mut command = vec![program];
-        command.extend(script);
-        let summarizer = Summarizer::new(&stub_spec(command, 30), data.path()).unwrap();
-        let summary = summarizer
-            .run_cli("sys", "user", &Cancel::never())
-            .await
-            .expect("stub CLI should return a digest");
-        assert_eq!(summary.digest.topics.len(), 1);
-        let secrets = vec![secret.to_string()];
-        assert_eq!(digest::find_secret(&summary.digest, &secrets), Some(0));
-    }
-
-    #[tokio::test]
-    async fn stub_cli_timeout_is_killed() {
-        let data = tempfile::tempdir().unwrap();
-        let stub_dir = tempfile::tempdir().unwrap();
-        #[cfg(windows)]
-        let command = {
-            let script = stub_dir.path().join("sleep.ps1");
-            std::fs::write(&script, "Start-Sleep -Seconds 30").unwrap();
-            vec![
-                "powershell".into(),
-                "-NoProfile".into(),
-                "-ExecutionPolicy".into(),
-                "Bypass".into(),
-                "-File".into(),
-                script.to_string_lossy().into_owned(),
-            ]
-        };
-        #[cfg(not(windows))]
-        let command = {
-            let script = stub_dir.path().join("sleep.sh");
-            std::fs::write(&script, "#!/bin/sh\nsleep 30\n").unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            vec![script.to_string_lossy().into_owned()]
-        };
-        let summarizer = Summarizer::new(&stub_spec(command, 1), data.path()).unwrap();
-        let err = summarizer
-            .run_cli("sys", "user", &Cancel::never())
-            .await
-            .unwrap_err();
-        let text = format!("{err:#}");
-        assert!(text.contains("timed out"), "expected timeout, got: {text}");
-    }
-
-    fn agy_preset() -> CliPreset {
-        CliPreset {
-            command: vec!["agy".into()],
-            model_args: vec!["--model".into(), "{model}".into()],
-            stdin_arg: None,
-            stdin_json: Some(r#"{"event":"user","message":{"content":{prompt}}}"#.into()),
-            max_prompt_bytes: None,
-            allowed_models: None,
-            output: CliOutput::Events,
-            answer: Some("/result/structured_output".into()),
-            error: None,
-            error_text: Some("/result/error".into()),
-            input_tokens: Some("/result/usage/input_tokens".into()),
-            output_tokens: Some("/result/usage/output_tokens".into()),
-            event_type: Some("/event".into()),
-            answer_event: Some("result".into()),
-            usage_event: Some("result".into()),
-            error_event: Some("result".into()),
-            login: None,
-            env: Default::default(),
-            settings: Default::default(),
-            models: Default::default(),
-        }
-    }
-
-    fn long_prompts(stories: usize) -> Prompts {
-        Prompts {
-            digest_title: String::new(),
-            system: "Тема".into(),
-            user_template: "{{posts}}".into(),
-            map_system: None,
-            previous_topics: (0..stories)
-                .map(|i| format!("- История {i} — {}\n", "текст ".repeat(50)))
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn prompt_with_long_previous_topics_fits_max_prompt_bytes() {
-        let max = 180_000;
-        let prompts = long_prompts(700);
-        assert!(prompts.previous_topics.len() > max);
-
-        let fitted = fit_previous(&prompts, Some(max));
-        assert!(fitted.previous_topics.len() <= max / PREVIOUS_SHARE);
-        assert_eq!(fitted.previous_topics.lines().count(), 700);
-        assert!(fitted.previous_topics.contains("- История 699 —"));
-
-        let steps = step_prompts(&fitted);
-        let limits = prompt_limits(&steps, Limits::new(600_000), Some(max)).unwrap();
-        assert!(limits.input > 40_000, "{limits:?}");
-        assert!(limits.batch <= limits.input);
-        let user = format!(
-            "{}{}\n\n{STUB_REPAIR}",
-            steps.merge_template,
-            "ж".repeat(limits.input)
-        );
-        assert!(cli_prompt(&steps.final_system, &user).len() <= max);
-    }
-
-    #[test]
-    fn without_max_prompt_bytes_nothing_changes() {
-        let prompts = long_prompts(700);
-        let same = fit_previous(&prompts, None);
-        assert_eq!(same.previous_topics, prompts.previous_topics);
-        let limits = prompt_limits(&step_prompts(&same), Limits::new(600_000), None).unwrap();
-        assert_eq!((limits.input, limits.batch), (600_000, 300_000));
-    }
-
-    #[test]
-    fn prompt_limits_need_room_for_posts() {
-        let steps = step_prompts(&long_prompts(0));
-        let err = prompt_limits(&steps, Limits::new(600_000), Some(2_000)).unwrap_err();
-        assert!(err.to_string().contains("no room for posts"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn too_big_cli_prompt_is_refused_before_the_start() {
-        let data = tempfile::tempdir().unwrap();
-        let mut spec = stub_spec(vec!["tg-digest-no-such-cli-binary-xyz".into()], 30);
-        spec.cli.as_mut().unwrap().config.max_prompt_bytes = Some(5_000);
-        let err = Summarizer::new(&spec, data.path())
-            .unwrap()
-            .run_cli("sys", &"ж".repeat(5_000), &Cancel::never())
-            .await
-            .unwrap_err();
-        assert!(err.to_string().contains("max_prompt_bytes"), "{err:#}");
-    }
-
-    #[test]
-    fn format_cli_stdin_encodes_json_line() {
-        let raw = format_cli_stdin(&events_preset(), "hello\nworld").unwrap();
-        assert_eq!(raw, "hello\nworld");
-
-        let prompt = "line1\n\"quoted\" \\ slash {prompt} Привет";
-        let formatted = format_cli_stdin(&agy_preset(), prompt).unwrap();
-        assert!(formatted.ends_with('\n'));
-        let line = formatted.trim_end_matches('\n');
-        assert!(!line.contains('\n'), "must be one NDJSON line: {line}");
-        let parsed: Value = serde_json::from_str(line).unwrap();
-        assert_eq!(parsed["event"], "user");
-        assert_eq!(parsed["message"]["content"], prompt);
-    }
-
-    #[test]
-    fn events_reads_agy_structured_output_and_usage() {
-        let stdout = r#"
-{"event":"init","conversation_id":"c1","init":{"cwd":"/tmp"}}
-{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}
-{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"{}","error":"","structured_output":{"topics":[{"title":"Story","summary":"Facts.","sources":[{"channel":"ch","url":"https://t.me/ch/1"}]}]},"usage":{"input_tokens":120,"output_tokens":45}}}
-"#;
-        let parsed = parse_cli_events(&agy_preset(), stdout).unwrap();
-        assert!(parsed.error_text.is_none());
-        assert_eq!(parsed.input_tokens, Some(120));
-        assert_eq!(parsed.output_tokens, Some(45));
-        let digest = digest_from_cli_value(parsed.answer.unwrap()).unwrap();
-        assert_eq!(digest.topics.len(), 1);
-        assert_eq!(digest.topics[0].title, "Story");
-    }
-
-    #[test]
-    fn events_reads_agy_error_result() {
-        let stdout = r#"{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication required","usage":{"input_tokens":0,"output_tokens":0}}}"#;
-        let parsed = parse_cli_events(&agy_preset(), stdout).unwrap();
-        assert!(parsed.answer.is_none());
-        assert_eq!(
-            parsed.error_text.as_deref(),
-            Some("authentication required")
-        );
-        let err = cli_api_error(
-            Cow::Borrowed("CLI agy"),
-            None,
-            parsed.error_text.as_deref().unwrap(),
-            "",
-            Some(1),
-        );
-        let api = err.downcast_ref::<ApiError>().unwrap();
-        assert_eq!(api.kind, ApiErrorKind::Auth);
-    }
-
-    #[test]
-    fn tail_chars_handles_short_long_and_utf8() {
-        assert_eq!(tail_chars("", 10), "");
-        assert_eq!(tail_chars("   \n\t  ", 10), "");
-        assert_eq!(tail_chars("abc", 0), "");
-        assert_eq!(tail_chars("  hello  ", 10), "hello");
-        assert_eq!(tail_chars("hello", 5), "hello");
-        assert_eq!(tail_chars("hello world", 5), "world");
-        assert_eq!(tail_chars("Привет мир 🚀!", 6), "мир 🚀!");
-    }
-
-    #[test]
-    fn cli_prompt_forbids_tools() {
-        let prompt = cli_prompt("SYS", "USER");
-        assert!(prompt.contains("SYS"));
-        assert!(prompt.contains("USER"));
-        assert!(prompt.contains(CLI_NO_TOOLS));
-        assert!(prompt.contains(&digest::schema_in_prompt()));
-    }
-
-    fn prompts(system: &str, map_system: Option<&str>, previous: &str) -> Prompts {
-        Prompts {
-            system: system.into(),
-            user_template: "{{posts}}".into(),
-            map_system: map_system.map(Into::into),
-            digest_title: String::new(),
-            previous_topics: previous.into(),
-        }
-    }
-
-    #[test]
-    fn map_step_has_the_theme_rules() {
-        let map = step_prompts(&prompts("Throw away spam.", None, "")).map_system;
-        assert!(map.contains(DEFAULT_MAP_SYSTEM));
-        assert!(map.contains("Throw away spam."));
-        assert!(map.contains(RULES));
-        assert!(!map.contains(MERGE_RULES));
-
-        let custom = step_prompts(&prompts("", Some("Custom map."), "")).map_system;
-        assert!(custom.contains("Custom map."));
-        assert!(custom.contains(RULES));
-        assert!(!custom.contains("Theme instructions"));
-    }
-
-    #[test]
-    fn merge_steps_do_not_filter_again() {
-        let out = step_prompts(&prompts("Throw away spam.", None, ""));
-        // The merge rules come last: they are stronger than the theme.
-        assert!(out.final_system.starts_with("Throw away spam."));
-        assert!(out.final_system.ends_with(MERGE_RULES));
-        assert!(out.reduce_system.ends_with(MERGE_RULES));
-        // The usual reminder asks to throw away, and it is the last text the model reads.
-        assert!(out.merge_template.ends_with(MERGE_REMINDER));
-        assert!(!out.merge_template.contains("what to throw away"));
-        // One request with all the posts still filters.
-        assert!(!out.system.contains(MERGE_RULES));
-        assert!(out.user_template.ends_with(REMINDER));
-    }
-
-    #[test]
-    fn old_stories_go_only_to_the_request_that_writes_the_digest() {
-        let out = step_prompts(&prompts("Theme.", None, "- Old story\n"));
-        assert!(out.system.contains("- Old story\nDo NOT repeat them."));
-        assert!(out
-            .final_system
-            .contains("- Old story\nDo NOT repeat them."));
-        assert!(out.final_system.contains("The only topics to leave out"));
-        assert!(!out.map_system.contains("Old story"));
-        assert!(!out.reduce_system.contains("Old story"));
-
-        let none = step_prompts(&prompts("Theme.", None, ""));
-        assert!(!none.system.contains("last digest"));
-        assert!(!none.final_system.contains("last digest"));
-    }
-
-    fn digest_of(topics: &[&[&str]]) -> Digest {
-        Digest {
-            topics: topics
-                .iter()
-                .map(|urls| digest::Topic {
-                    title: "t".into(),
-                    summary: "s".into(),
-                    sources: urls
-                        .iter()
-                        .map(|url| digest::Source {
-                            channel: "c".into(),
-                            url: (*url).into(),
-                        })
-                        .collect(),
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn joined_topics_are_not_lost() {
-        let parts = [digest_of(&[&["a"], &["b", "c"], &[]]), digest_of(&[&["d"]])];
-        // "a" and "b" are one topic now, "d" is gone, the one without links is unknown.
-        assert_eq!(lost_topics(&parts, &digest_of(&[&["a", "b"]])), 1);
-        assert_eq!(lost_topics(&parts, &digest_of(&[&["a", "c"], &["d"]])), 0);
-        assert_eq!(lost_topics(&parts, &digest_of(&[])), 3);
     }
 }

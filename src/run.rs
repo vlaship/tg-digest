@@ -19,7 +19,9 @@ use crate::config::{Config, Prompts, Theme};
 use crate::db::{self, Db, NewChunk, Run};
 use crate::digest::{self, RenderOptions};
 use crate::models::Catalog;
-use crate::summarize::{ApiError, ApiErrorKind, Summarizer, MIN_POSTS_FOR_CHECK, MIN_TOPICS};
+use crate::summarize::{
+    ApiError, ApiErrorKind, Summarizer, MIN_POSTS_FOR_CHECK, MIN_TOPICS, SIGN_IN_ATTEMPTS,
+};
 use crate::telegram::bot::Bot;
 use crate::telegram::{channels, client as tg, photos, publish};
 
@@ -953,15 +955,17 @@ impl Runner {
                     .and_then(|rest| rest.split('/').next())
                     .unwrap_or("cli");
                 let how = match &api_error.login {
-                    Some(login) => format!(
-                        "Run: docker compose run --rm -it tg-digest exec {login}"
-                    ),
+                    Some(login) => login_command(login),
                     None => format!("Log in to the CLI {preset} (see README)"),
                 };
                 format!(
                     "⚠️ The CLI {preset} is not logged in, the digest is not built.\n{KEPT}{says}\n\n{how}"
                 )
             }
+            ApiErrorKind::SignIn => format!(
+                "⚠️ {api} could not sign in after {SIGN_IN_ATTEMPTS} attempts, the digest is not built.\n{KEPT}{says}\n\n{}",
+                sign_in_help(api_error.login.as_deref())
+            ),
             ApiErrorKind::Auth => format!(
                 "⚠️ {api} did not accept the API key, the digest is not built.\n{KEPT}{says}\n\n\
                  Check providers.{}.api_key in config.toml.",
@@ -1009,4 +1013,22 @@ fn with_previous_topics(prompts: &Prompts, previous: &[String]) -> Prompts {
     let mut out = prompts.clone();
     out.previous_topics = previous.iter().map(|t| format!("- {t}\n")).collect();
     out
+}
+
+/// How to run the login command of a CLI preset in the container.
+fn login_command(login: &str) -> String {
+    format!("Run: docker compose run --rm -it tg-digest exec {login}")
+}
+
+/// What to do when a CLI could not sign in. The saved login can still be good, so
+/// the first advice is to try again.
+fn sign_in_help(login: Option<&str>) -> String {
+    let how = match login {
+        Some(login) => login_command(login),
+        None => "The README says how to log in.".to_string(),
+    };
+    format!(
+        "This can be a short network problem: send /run later to try again.\n\
+         If it fails again, log in to the CLI. {how}"
+    )
 }
