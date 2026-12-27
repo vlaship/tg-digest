@@ -105,8 +105,8 @@ Login per CLI (field `login` in the preset; run via `exec`):
   `/data/.local/share/opencode/opencode.db`.
 - Cursor: `exec env NO_OPEN_BROWSER=1 cursor-agent login` (open the link on
   the host), or set `CURSOR_API_KEY` in the preset `env`.
-- Antigravity (`agy`): login is not documented in `--help`; try
-  `exec agy` interactively and look under `/data`.
+- Antigravity (`agy`): `exec agy login` (seen in agy 1.6.4). If your version
+  does not have this command, run `exec agy` interactively.
 
 After login, check once: `exec <cli> … "answer ok"` (a short prompt) before
 the first `/run`. Those login files give access to the subscription — keep
@@ -115,6 +115,10 @@ them private like `tg.session`.
 `agents install cursor` uses an installer that cannot pin a version (latest
 only). `agents install agy` has no installer yet — put the `agy` binary in
 `data/.local/bin` by hand. npm CLIs accept `agents install claude@2.1.331`.
+
+When a CLI says `authentication failed or timed out`, the service tries again
+after 15 seconds, 3 attempts in total. If all of them fail, the bot sends you the
+`login` command of the preset.
 
 Every enabled preset must turn off all tools (file read, shell, network, MCP).
 A read-only mode is not enough: a channel post can ask the agent to read

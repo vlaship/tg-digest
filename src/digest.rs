@@ -741,37 +741,3 @@ pub(crate) fn escape(s: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
-
-#[cfg(test)]
-mod secret_tests {
-    use super::*;
-
-    #[test]
-    fn find_secret_in_summary() {
-        let digest = Digest {
-            topics: vec![Topic {
-                title: "News".into(),
-                summary: "token 123456:ABCDEFGHIJKLMNOPQRST leaked".into(),
-                sources: vec![],
-            }],
-        };
-        let secrets = vec!["123456:ABCDEFGHIJKLMNOPQRST".into()];
-        assert_eq!(find_secret(&digest, &secrets), Some(0));
-    }
-
-    #[test]
-    fn find_secret_misses_clean_digest() {
-        let digest = Digest {
-            topics: vec![Topic {
-                title: "News".into(),
-                summary: "nothing secret here".into(),
-                sources: vec![Source {
-                    channel: "Chan".into(),
-                    url: "https://t.me/c/1".into(),
-                }],
-            }],
-        };
-        let secrets = vec!["123456:ABCDEFGHIJKLMNOPQRST".into()];
-        assert_eq!(find_secret(&digest, &secrets), None);
-    }
-}

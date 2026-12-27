@@ -7,7 +7,6 @@ use chrono_tz::Tz;
 use croner::Cron;
 use std::str::FromStr;
 
-#[cfg_attr(test, derive(Debug))]
 pub struct Scheduler {
     cron: Cron,
     tz: Tz,
