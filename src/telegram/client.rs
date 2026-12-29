@@ -21,6 +21,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use grammers_client::client::{Client, SignInError};
+use grammers_client::media::Media;
 use grammers_client::{tl, InvocationError, SenderPool};
 use grammers_session::storages::SqliteSession;
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
@@ -625,6 +626,7 @@ pub async fn collect_posts(
                         origin: p.forward.as_ref().map(|f| describe_origin(f, channels)),
                         text: p.text,
                         photos: p.photos,
+                        video: p.video,
                     }));
             }
             Err(ChannelError::Cancelled) => bail!("collection stopped by signal"),
@@ -723,10 +725,22 @@ async fn fetch_channel(
             text: with_hidden_links(message.text(), message.fmt_entities()),
             forward: forward_origin(message.forward_header().as_ref()),
             photo: message.photo().is_some(),
+            video: has_video(&message),
         });
     }
 
     Ok(assemble(&raw, cfg.telegram.min_post_chars))
+}
+
+/// A video file or a round video. A GIF is a video file for Telegram too, but it is not
+/// counted. A link to a video site is not counted either: it is not in the post.
+fn has_video(message: &grammers_client::message::Message) -> bool {
+    match message.media() {
+        Some(Media::Document(file)) => {
+            file.mime_type().is_some_and(|m| m.starts_with("video/")) && !file.is_animated()
+        }
+        _ => false,
+    }
 }
 
 /// Convert a grammers message timestamp to `chrono::DateTime<Utc>`.
@@ -758,6 +772,8 @@ pub struct RawMessage {
     pub forward: Option<Forward>,
     /// The message has a photo.
     pub photo: bool,
+    /// The message has a video.
+    pub video: bool,
 }
 
 /// The origin of a repost. It is needed so that duplicate merging does not see a repost
@@ -781,6 +797,8 @@ pub struct PreparedPost {
     pub forward: Option<Forward>,
     /// Ids of the messages with a photo, in album order.
     pub photos: Vec<i32>,
+    /// A video in the message, or in any part of the album.
+    pub video: bool,
 }
 
 pub struct Batch {
@@ -811,7 +829,9 @@ pub fn assemble(raw: &[RawMessage], min_post_chars: usize) -> Batch {
                     text: String::new(),
                     forward: None,
                     photos: Vec::new(),
+                    video: false,
                 });
+                entry.video |= message.video;
                 if message.photo {
                     entry.photos.push(message.id);
                 }
@@ -839,6 +859,7 @@ pub fn assemble(raw: &[RawMessage], min_post_chars: usize) -> Batch {
                 } else {
                     Vec::new()
                 },
+                video: message.video,
             }),
         }
     }

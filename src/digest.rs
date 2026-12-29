@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -10,6 +11,9 @@ use std::collections::HashMap;
 /// The Telegram limit is 4096 characters per message, and it counts them in UTF-16
 /// (emoji = 2 units). We keep a margin for service markup.
 const TELEGRAM_CHUNK_LIMIT: usize = 3900;
+
+/// Goes before the channel name in the link to a post with a video.
+const VIDEO_MARK: &str = "🎬 ";
 
 /// One channel post, already filtered and with the album merged.
 #[derive(Debug, Clone)]
@@ -28,6 +32,43 @@ pub struct Post {
     pub origin: Option<String>,
     /// Ids of the messages with a photo: one for a post, several for an album.
     pub photos: Vec<i32>,
+    /// The post has a video: its link in the digest gets a mark.
+    pub video: bool,
+}
+
+/// A JSON answer of the model: the schema we send and the type we read must match.
+pub trait Answer: DeserializeOwned {
+    /// The answer as an example, for a model without a strict JSON schema: a small
+    /// model copies a shape better than it reads a schema.
+    const SHAPE: &'static str;
+
+    fn schema() -> Value;
+
+    /// How many items the answer has, for the log.
+    fn items(&self) -> usize;
+
+    /// The answer has stubs instead of real text.
+    fn has_stubs(&self) -> bool {
+        false
+    }
+}
+
+impl Answer for Digest {
+    // The values are not real, and the link check drops the address if the model
+    // copies it.
+    const SHAPE: &'static str = r#"{"topics":[{"title":"Headline of the event","summary":"What happened, in 1-3 sentences.","sources":[{"channel":"Channel name","url":"https://t.me/channel/123"}]}]}"#;
+
+    fn schema() -> Value {
+        response_schema()
+    }
+
+    fn items(&self) -> usize {
+        self.topics.len()
+    }
+
+    fn has_stubs(&self) -> bool {
+        self.defect().is_some()
+    }
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -100,6 +141,9 @@ pub struct Topic {
 pub struct Source {
     pub channel: String,
     pub url: String,
+    /// The post has a video. Not from the model: `drop_foreign_sources` takes it from the post.
+    #[serde(skip)]
+    pub video: bool,
 }
 
 /// Strings and time zone for rendering. They live in the config: otherwise an evening run in
@@ -119,7 +163,7 @@ pub struct RenderOptions<'a> {
 ///
 /// The descriptions are part of the prompt: the model reads them next to each
 /// field, and a small model follows them better than a rule far away in the text.
-pub fn response_schema() -> Value {
+fn response_schema() -> Value {
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -167,20 +211,15 @@ pub fn response_schema() -> Value {
     })
 }
 
-/// The answer as an example, for a model without a strict JSON schema: a small
-/// model copies a shape better than it reads a schema. The values are not real,
-/// and the link check drops the address if the model copies it.
-pub const ANSWER_SHAPE: &str = r#"{"topics":[{"title":"Headline of the event","summary":"What happened, in 1-3 sentences.","sources":[{"channel":"Channel name","url":"https://t.me/channel/123"}]}]}"#;
-
 /// Schema text put into a prompt when the model has no strict JSON schema flag
 /// (OpenRouter `json_object`, and every `cli` request).
-pub fn schema_in_prompt() -> String {
+pub fn schema_in_prompt<T: Answer>() -> String {
     format!(
         "Answer with JSON only, no other text. \
          The JSON must match this JSON schema:\n{}\n\n\
          The shape of the answer (the values here are not real):\n{}",
-        response_schema(),
-        ANSWER_SHAPE
+        T::schema(),
+        T::SHAPE
     )
 }
 
@@ -234,12 +273,14 @@ pub fn drop_foreign_sources(digest: &mut Digest, posts: &[Post]) -> usize {
                 Source {
                     channel: post.title.clone(),
                     url: post.url.clone(),
+                    video: post.video,
                 }
             } else if let Some(post) = post_with_link(posts, &source.url) {
                 replaced += 1;
                 Source {
                     channel: post.title.clone(),
                     url: post.url.clone(),
+                    video: post.video,
                 }
             } else {
                 dropped += 1;
@@ -576,7 +617,14 @@ pub fn render_parts(digest: &Digest, opts: &RenderOptions) -> Vec<Part> {
             let links: Vec<String> = topic
                 .sources
                 .iter()
-                .map(|s| format!("<a href=\"{}\">{}</a>", escape(&s.url), escape(&s.channel)))
+                .map(|s| {
+                    let mark = if s.video { VIDEO_MARK } else { "" };
+                    format!(
+                        "<a href=\"{}\">{mark}{}</a>",
+                        escape(&s.url),
+                        escape(&s.channel)
+                    )
+                })
                 .collect();
             block.push_str(&format!("\n{}", links.join(" · ")));
         }
