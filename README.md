@@ -281,7 +281,8 @@ that is not in the config as "not read".
 | `/help` | list of commands |
 
 Each digest goes to you (or to your channel, see `destination`).
-Short topics share one message; a topic with photos has its own.
+Short topics share one message; a topic with photos has its own. Only the topics with
+the most sources get photos (`telegram.max_photo_topics`, 20 by default, 0 = no photos).
 A story from the last digest is not sent again, unless there is real news about it.
 After a delivered digest the posts are marked as read in Telegram for your account
 (`telegram.mark_read`), so the channels do not keep unread counters.

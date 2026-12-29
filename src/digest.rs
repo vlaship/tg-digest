@@ -6,7 +6,7 @@ use chrono_tz::Tz;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The Telegram limit is 4096 characters per message, and it counts them in UTF-16
 /// (emoji = 2 units). We keep a margin for service markup.
@@ -364,6 +364,17 @@ pub fn pick_photos(topic: &Topic, posts: &[Post]) -> Option<(i64, Vec<i32>)> {
         let ids = post.photos.iter().take(MAX_PHOTOS).copied().collect();
         (post.channel_id, ids)
     })
+}
+
+/// The topics that get photos: at most `limit`, the ones with the most sources. On a
+/// tie the first topic in the digest wins. Topics without photos do not count.
+pub fn photo_topics(digest: &Digest, posts: &[Post], limit: usize) -> HashSet<usize> {
+    let mut topics: Vec<usize> = (0..digest.topics.len())
+        .filter(|i| pick_photos(&digest.topics[*i], posts).is_some())
+        .collect();
+    // The sort is stable, so the digest order stays on a tie.
+    topics.sort_by_key(|i| std::cmp::Reverse(digest.topics[*i].sources.len()));
+    topics.into_iter().take(limit).collect()
 }
 
 /// Input for the model: posts grouped by channel, each with a link —

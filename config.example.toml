@@ -79,6 +79,11 @@ parallel_channels = 5
 # their own read state.
 mark_read = true
 
+# How many topics of one digest get photos: the topics with the most sources.
+# A topic with photos has its own message, the others share messages. So a small
+# number gives fewer messages. 0 = no photos.
+max_photo_topics = 20
+
 # For how many hours the daemon itself retries an undelivered digest. This is a
 # retry policy, not a safety limit: Telegram does not document how long it keeps
 # random_id for deduplication. After this window the owner retries with /resume.

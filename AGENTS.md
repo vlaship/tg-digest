@@ -193,7 +193,9 @@ source. A GIF does not count. In an album, one video is enough.
 the length limit (`with_photos` in `run.rs`, `join_message` in `digest.rs`). The
 title, a topic with photos and a topic longer than the limit have their own
 messages. A topic with photos does not close the open message, so the order can
-change a little.
+change a little. Only `telegram.max_photo_topics` topics get photos, the ones with
+the most sources (`photo_topics` in `digest.rs`): the order of the digest is not
+always the order of importance.
 
 **A repost is marked with its source.** Without the "repost from: …" label the
 model sees a repost and its original as two news items and does not merge them.

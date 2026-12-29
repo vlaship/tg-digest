@@ -758,7 +758,8 @@ impl Runner {
     /// The journal parts with the photos of each topic. If the topic is one message and
     /// its text fits in a photo caption, it goes as one message with the photos.
     /// Otherwise the photos go first, then the text. A photo that could not be
-    /// downloaded is only logged: the digest is sent without it.
+    /// downloaded is only logged: the digest is sent without it. Only the topics with
+    /// the most sources get photos (`telegram.max_photo_topics`).
     ///
     /// Topics without photos share a message up to the length limit. A topic with
     /// photos between them does not close that message: the next topics still go into
@@ -776,6 +777,7 @@ impl Runner {
         // The message that takes the next topics without photos. Only its text grows:
         // its place in the journal, and so the names of the photo files, do not change.
         let mut open: Option<usize> = None;
+        let with_photos = digest::photo_topics(digest, posts, self.cfg.telegram.max_photo_topics);
 
         for part in &parts {
             let text = NewChunk {
@@ -788,9 +790,12 @@ impl Runner {
                 continue;
             };
 
-            let saved = self
-                .topic_photos(&digest.topics[topic], posts, run_id, journal.len())
-                .await;
+            let saved = if with_photos.contains(&topic) {
+                self.topic_photos(&digest.topics[topic], posts, run_id, journal.len())
+                    .await
+            } else {
+                photos::SavedPhotos::none()
+            };
             if saved.count == 0 {
                 if part.whole_topic {
                     if let Some(at) = open {

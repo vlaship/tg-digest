@@ -135,6 +135,10 @@ pub struct Telegram {
     /// the channels do not keep unread counters for news the digest already told.
     #[serde(default = "default_true")]
     pub mark_read: bool,
+    /// How many topics of a digest get photos: the ones with the most sources.
+    /// Zero turns the photos off.
+    #[serde(default = "default_max_photo_topics")]
+    pub max_photo_topics: usize,
     /// For how many hours the daemon itself retries an undelivered digest. After this
     /// window the retry is manual only (`/resume`).
     #[serde(default = "default_publish_retry_window_hours")]
@@ -954,6 +958,9 @@ fn default_min_post_chars() -> usize {
 }
 fn default_true() -> bool {
     true
+}
+fn default_max_photo_topics() -> usize {
+    20
 }
 fn default_parallel_channels() -> usize {
     5
