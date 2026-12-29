@@ -11,6 +11,7 @@ mod cancel;
 mod config;
 mod db;
 mod digest;
+mod merge;
 mod models;
 mod run;
 mod schedule;

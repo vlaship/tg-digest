@@ -32,6 +32,7 @@ Enforce strict Controlled Technical Language across all responses:
 | `src/telegram/commands.rs` | commands to the bot (`/add`, `/rm`, `/run`, `/status`, …), only from the owner |
 | `src/models.rs` | the model catalog: each provider's model list and limits from its API, kept in `settings` |
 | `src/summarize.rs` | model calls (HTTP APIs or `cli` agent presets), map-reduce |
+| `src/merge.rs` | joining topics by number: the numbered list, the plan of the model, the join in the code |
 | `src/digest.rs` | JSON schema of the answer, link checks, secret scan, Telegram-HTML rendering, splitting |
 | `scripts/agents.sh` | install/update agent CLIs into the `/data` volume (`agents` entrypoint) |
 | `Dockerfile`, `compose.yaml` | image and run; all state is in the `/data` volume |
@@ -148,10 +149,15 @@ map-reduce (`summarize.rs`):
 - If the summaries together are bigger than the part budget (`max_input_chars / 2`),
   or if the final answer is cut at `max_tokens`, they are merged in extra rounds
   (up to `MAX_REDUCE_STAGES`) before the final request. A group of one summary is
-  kept without a new request. When the summaries cannot be merged further without
-  hitting `max_tokens`, or when the final answer is still cut after the rounds,
-  the condensed part summaries are joined and kept as the digest so the paid work
-  is not lost.
+  kept without a new request.
+- When the summaries cannot be merged in one final answer (too long, cut at
+  `max_tokens`, or squeezed into too few topics), the topics are joined by number
+  (`join_partials`, `merge.rs`). The model gets one short line for each topic and
+  the stories of the last digest. It answers only with numbers: `repeats`, `lists`
+  and `old`. The code joins the topics and keeps all links. For repeats the longest
+  text stays, for lists all texts stay. A group of more than `MAX_REPEATS` topics
+  is ignored. If this step fails too, the summaries are kept as they are, with a
+  warning in the log: repeats are better than losing the paid work.
 - Before the final request, the whole prompt is checked (`ensure_fits`). If it
   does not fit, the run fails with a clear error. It does not send a bad request
   and does not drop topics. The cursors do not move, so the posts go into the next
@@ -177,7 +183,11 @@ map-reduce (`summarize.rs`):
 **No story twice in a row.** Each run saves its topics (`runs.digest_topics`). The
 next run adds the topics of the last delivered digest to the system prompt and asks
 the model not to repeat them, only to write what is really new. In map-reduce only the
-final request gets this list, not the parts: it can be 50k characters.
+final request (or the step that joins by number) gets this list, not the parts: it can be 50k characters.
+
+**A link to a post with a video has the mark 🎬.** The flag comes from the Telegram
+post (`has_video`), not from the model: `drop_foreign_sources` copies it to the
+source. A GIF does not count. In an album, one video is enough.
 
 **A repost is marked with its source.** Without the "repost from: …" label the
 model sees a repost and its original as two news items and does not merge them.
