@@ -189,12 +189,6 @@ final request (or the step that joins by number) gets this list, not the parts: 
 post (`has_video`), not from the model: `drop_foreign_sources` copies it to the
 source. A GIF does not count. In an album, one video is enough.
 
-**Topics share a message.** Topics without photos are joined in one message up to
-the length limit (`with_photos` in `run.rs`, `join_message` in `digest.rs`). The
-title, a topic with photos and a topic longer than the limit have their own
-messages. A topic with photos does not close the open message, so the order can
-change a little.
-
 **A repost is marked with its source.** Without the "repost from: …" label the
 model sees a repost and its original as two news items and does not merge them.
 

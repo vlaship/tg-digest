@@ -759,11 +759,6 @@ impl Runner {
     /// its text fits in a photo caption, it goes as one message with the photos.
     /// Otherwise the photos go first, then the text. A photo that could not be
     /// downloaded is only logged: the digest is sent without it.
-    ///
-    /// Topics without photos share a message up to the length limit. A topic with
-    /// photos between them does not close that message: the next topics still go into
-    /// it, so they can come before the photos. Otherwise photos would break the digest
-    /// into many short messages.
     async fn with_photos(
         &self,
         run_id: i64,
@@ -771,13 +766,10 @@ impl Runner {
         parts: Vec<digest::Part>,
         posts: &[digest::Post],
     ) -> Vec<NewChunk> {
-        let mut journal: Vec<NewChunk> = Vec::with_capacity(parts.len());
+        let mut journal = Vec::with_capacity(parts.len());
         let mut done = std::collections::HashSet::new();
-        // The message that takes the next topics without photos. Only its text grows:
-        // its place in the journal, and so the names of the photo files, do not change.
-        let mut open: Option<usize> = None;
 
-        for part in &parts {
+        for (i, part) in parts.iter().enumerate() {
             let text = NewChunk {
                 html: part.html.clone(),
                 random_id: rand::random(),
@@ -792,19 +784,12 @@ impl Runner {
                 .topic_photos(&digest.topics[topic], posts, run_id, journal.len())
                 .await;
             if saved.count == 0 {
-                if part.whole_topic {
-                    if let Some(at) = open {
-                        if digest::join_message(&mut journal[at].html, &part.html) {
-                            continue;
-                        }
-                    }
-                    open = Some(journal.len());
-                }
                 journal.push(text);
                 continue;
             }
 
-            let in_caption = part.whole_topic && publish::fits_caption(&part.html);
+            let one_message = parts.get(i + 1).map(|next| next.topic) != Some(Some(topic));
+            let in_caption = one_message && publish::fits_caption(&part.html);
             tracing::info!(
                 topic = %digest.topics[topic].title,
                 photos = saved.count,
