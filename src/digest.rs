@@ -573,18 +573,43 @@ pub fn format_partials(parts: &[Digest]) -> String {
 
 /// Rendering to Telegram-HTML. We build the markup ourselves and do not ask the model: fixing
 /// broken markdown from an LLM costs more than building HTML from the structure.
+/// The messages for a dry run: like in a real run, but without the photos.
 pub fn render_html(digest: &Digest, opts: &RenderOptions) -> Vec<String> {
-    render_parts(digest, opts)
-        .into_iter()
-        .map(|part| part.html)
-        .collect()
+    let mut messages: Vec<String> = Vec::new();
+    let mut joinable = false;
+    for part in render_parts(digest, opts) {
+        if joinable && part.whole_topic {
+            if let Some(last) = messages.last_mut() {
+                if join_message(last, &part.html) {
+                    continue;
+                }
+            }
+        }
+        joinable = part.whole_topic;
+        messages.push(part.html);
+    }
+    messages
 }
 
-/// One message of the digest and the topic it belongs to (`None` for the title):
-/// photos are added to the messages of a topic.
+/// Add a topic to a message that already has topics. `false`: it does not fit,
+/// and the message is not changed.
+pub fn join_message(message: &mut String, html: &str) -> bool {
+    if len16(message) + len16(html) + 2 > TELEGRAM_CHUNK_LIMIT {
+        return false;
+    }
+    message.push_str("\n\n");
+    message.push_str(html);
+    true
+}
+
+/// A piece of the digest and the topic it belongs to (`None` for the title):
+/// photos are added to the pieces of a topic.
 pub struct Part {
     pub html: String,
     pub topic: Option<usize>,
+    /// The piece is a complete topic, so it can share a message with other topics.
+    /// `false` for the title and for a topic that is longer than one message.
+    pub whole_topic: bool,
 }
 
 pub fn render_parts(digest: &Digest, opts: &RenderOptions) -> Vec<Part> {
@@ -592,7 +617,9 @@ pub fn render_parts(digest: &Digest, opts: &RenderOptions) -> Vec<Part> {
         return Vec::new();
     }
 
-    // The first message is the title, then every topic is its own message. `pack` still cuts a block that alone is longer than the limit.
+    // The title is always its own message. Every topic is its own piece here, short
+    // topics are joined later (`join_message`). `pack` cuts a topic that alone is
+    // longer than the limit.
     let mut blocks: Vec<String> = Vec::new();
 
     let now = opts.now.with_timezone(&opts.timezone);
@@ -604,7 +631,11 @@ pub fn render_parts(digest: &Digest, opts: &RenderOptions) -> Vec<Part> {
 
     let mut messages: Vec<Part> = pack(blocks)
         .into_iter()
-        .map(|html| Part { html, topic: None })
+        .map(|html| Part {
+            html,
+            topic: None,
+            whole_topic: false,
+        })
         .collect();
 
     for (index, topic) in digest.topics.iter().enumerate() {
@@ -628,9 +659,12 @@ pub fn render_parts(digest: &Digest, opts: &RenderOptions) -> Vec<Part> {
                 .collect();
             block.push_str(&format!("\n{}", links.join(" · ")));
         }
-        messages.extend(pack(vec![block]).into_iter().map(|html| Part {
+        let pieces = pack(vec![block]);
+        let whole_topic = pieces.len() == 1;
+        messages.extend(pieces.into_iter().map(|html| Part {
             html,
             topic: Some(index),
+            whole_topic,
         }));
     }
 
