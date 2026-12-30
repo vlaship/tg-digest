@@ -16,6 +16,7 @@ use grammers_client::client::Client;
 use grammers_client::parsers::parse_html_message;
 use grammers_client::{tl, InvocationError};
 use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+use std::ops::Range;
 use std::path::Path;
 use std::time::Duration;
 
@@ -90,9 +91,88 @@ pub fn destination_ref(dest: Destination) -> Result<PeerRef> {
     })
 }
 
+/// The text and the entities of a part, as we send them.
+///
+/// An entity must not include spaces at its end
+/// (<https://core.telegram.org/api/entities>), or Telegram can refuse the whole part
+/// with `ENTITY_BOUNDS_INVALID`. The parser does not check this, and a channel title
+/// or a topic title can have such spaces. We cut them here, not in the renderer:
+/// the parts of an old run are already in the journal as HTML.
+fn parse_part(html: &str) -> (String, Vec<tl::enums::MessageEntity>) {
+    let (text, mut entities) = parse_html_message(html);
+    // Offsets count UTF-16 units. Every blank character is one unit.
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let body = trim_blank(&units, 0, units.len());
+
+    entities.retain_mut(|entity| {
+        let start = (entity.offset() as usize).max(body.start);
+        let end = ((entity.offset() + entity.length()) as usize).min(body.end);
+        let range = trim_blank(&units, start, end);
+        if range.is_empty() {
+            return false;
+        }
+        set_range(
+            entity,
+            (range.start - body.start) as i32,
+            range.len() as i32,
+        );
+        true
+    });
+    (String::from_utf16_lossy(&units[body]), entities)
+}
+
+/// The range `start..end` without blank characters at both ends.
+fn trim_blank(units: &[u16], mut start: usize, mut end: usize) -> Range<usize> {
+    while start < end && is_blank(units[start]) {
+        start += 1;
+    }
+    while start < end && is_blank(units[end - 1]) {
+        end -= 1;
+    }
+    start..end.max(start)
+}
+
+/// A space, a control character, or an invisible character (zero width, text direction).
+fn is_blank(unit: u16) -> bool {
+    char::from_u32(unit.into()).is_some_and(|c| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+    })
+}
+
+/// Set the range of an entity. The list has all the types that the HTML parser makes.
+fn set_range(entity: &mut tl::enums::MessageEntity, offset: i32, length: i32) {
+    use tl::enums::MessageEntity as E;
+
+    macro_rules! set {
+        ($($kind:ident),+) => {
+            match entity {
+                $(E::$kind(e) => {
+                    e.offset = offset;
+                    e.length = length;
+                })+
+                other => debug_assert!(false, "unexpected entity {other:?}"),
+            }
+        };
+    }
+    set!(
+        Bold,
+        Italic,
+        Strike,
+        Underline,
+        Blockquote,
+        Spoiler,
+        Code,
+        Pre,
+        TextUrl,
+        MentionName
+    );
+}
+
 /// One attempt to send a part.
 pub async fn send_chunk(client: &Client, peer: PeerRef, html: &str, random_id: i64) -> SendOutcome {
-    let (message, entities) = parse_html_message(html);
+    let (message, entities) = parse_part(html);
 
     let request = tl::functions::messages::SendMessage {
         // link_preview is off: otherwise Telegram stretches the preview of the first
@@ -129,7 +209,7 @@ const MAX_CAPTION: usize = 1024;
 
 /// The part text fits in a photo caption.
 pub fn fits_caption(html: &str) -> bool {
-    parse_html_message(html).0.encode_utf16().count() <= MAX_CAPTION
+    parse_part(html).0.encode_utf16().count() <= MAX_CAPTION
 }
 
 /// One attempt to send a part with photos: one photo, or an album with the caption
@@ -146,7 +226,7 @@ pub async fn send_photos(
     count: usize,
     random_id: i64,
 ) -> SendOutcome {
-    let (message, entities) = parse_html_message(html);
+    let (message, entities) = parse_part(html);
     let entities = (!entities.is_empty()).then_some(entities);
 
     let mut uploaded = Vec::with_capacity(count);
@@ -476,10 +556,22 @@ impl Sender<'_> {
                     return Err(anyhow::Error::new(e).context("Telegram session is not valid"))
                 }
                 SendOutcome::Rejected(reason) => {
+                    if reason.contains("ENTITY_BOUNDS_INVALID") {
+                        let (text, entities) = parse_part(&chunk.html);
+                        let ranges: Vec<_> =
+                            entities.iter().map(|e| (e.offset(), e.length())).collect();
+                        tracing::warn!(
+                            run = run.id,
+                            part = chunk.idx + 1,
+                            ?text,
+                            ?ranges,
+                            "Telegram refused the entities of this part"
+                        );
+                    }
                     return Ok(Attempt::Stop(format!(
                         "part {}/{total} refused: {reason}",
                         chunk.idx + 1
-                    )))
+                    )));
                 }
                 SendOutcome::Wait(wait, reason) => {
                     if attempt >= MAX_ATTEMPTS {
@@ -594,5 +686,52 @@ fn message_id(message: &tl::enums::Message) -> i32 {
         Message::Empty(m) => m.id,
         Message::Message(m) => m.id,
         Message::Service(m) => m.id,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text that each entity covers. Fails when an entity is out of bounds.
+    fn covered(html: &str) -> (String, Vec<String>) {
+        let (text, entities) = parse_part(html);
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let parts = entities
+            .iter()
+            .map(|e| {
+                let start = e.offset() as usize;
+                String::from_utf16(&units[start..start + e.length() as usize]).unwrap()
+            })
+            .collect();
+        (text, parts)
+    }
+
+    #[test]
+    fn an_entity_does_not_end_with_a_space() {
+        let (text, parts) =
+            covered("<b>Title 🦀 </b>\nText\n<a href=\"u\">🎬 Channel \u{200b}</a>");
+        assert_eq!(text, "Title 🦀 \nText\n🎬 Channel");
+        assert_eq!(parts, ["Title 🦀", "🎬 Channel"]);
+    }
+
+    #[test]
+    fn spaces_at_the_start_move_the_entities() {
+        let (text, parts) = covered("\n <b> Title</b>\n<a href=\"u\">Channel</a>\n");
+        assert_eq!(text, "Title\nChannel");
+        assert_eq!(parts, ["Title", "Channel"]);
+    }
+
+    #[test]
+    fn an_entity_without_visible_text_is_removed() {
+        let (text, parts) = covered("<b>Title</b>\nText\n<a href=\"u\"> \u{200b}</a>");
+        assert_eq!(text, "Title\nText");
+        assert_eq!(parts, ["Title"]);
+    }
+
+    #[test]
+    fn a_clean_part_does_not_change() {
+        let html = "<b>Title</b>\nText 🦀\n<a href=\"u\">A</a> · <a href=\"v\">B</a>";
+        assert_eq!(parse_part(html), parse_html_message(html));
     }
 }
